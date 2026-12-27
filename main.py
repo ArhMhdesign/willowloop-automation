@@ -6,6 +6,7 @@ Daily orchestrator: pick topic -> produce -> upload -> report.
 import logging
 import os
 import sys
+import time
 import traceback
 from datetime import datetime, timezone
 
@@ -24,6 +25,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 MAX_FAILURES = 3        # broken downloads, FFmpeg errors ...
+MAX_MINUTES = 75        # start no new topic after this, so the step limit is not hit
 MAX_NO_FOOTAGE = 20     # topics skipped because stock sites have too little of them
 
 
@@ -31,8 +33,9 @@ def produce_next(notes):
     """Produce the next topic; if it cannot be produced, move on to another."""
     data = state.load()
     used, music = data.get("used", {}), data.get("music", {})
-    failures, skipped = 0, []
-    while failures < MAX_FAILURES and len(skipped) < MAX_NO_FOOTAGE:
+    failures, skipped, start = 0, [], time.monotonic()
+    while failures < MAX_FAILURES and len(skipped) < MAX_NO_FOOTAGE \
+            and time.monotonic() - start < MAX_MINUTES * 60:
         idx = state.pick(len(TOPICS))
         topic = TOPICS[idx]
         logger.info(f"Today's topic: {topic['name']}")
@@ -78,15 +81,20 @@ def main():
 
         idx, topic, main_path, short_path, metadata, clips, music = produce_next(result["notes"])
         if os.environ.get("MODE") == "preview":
-            preview.make([main_path, short_path], clips)
+            preview.make([p for p in (main_path, short_path) if p], clips)
             return 0
         result["topic"] = topic["name"]
 
         logger.info("Uploading main video ...")
         try:
             main_id, channel_id = upload_video(youtube, main_path, metadata["main"], is_short=False)
-        except Exception:
-            state.release()
+        except Exception as exc:
+            # 400 = YouTube refuses this very video; anything else is not the topic's fault
+            refused = getattr(getattr(exc, "resp", None), "status", None)
+            if str(refused) == "400" and "uploadLimit" not in str(exc):
+                state.mark_failed(idx)
+            else:
+                state.release()
             raise
         state.mark_done(idx, clips, music)
         result["main_url"] = f"https://youtu.be/{main_id}"
@@ -95,6 +103,8 @@ def main():
         # The main video is public; a Short problem must not cause a re-upload.
         logger.info("Uploading Short ...")
         try:
+            if not short_path:
+                raise RuntimeError("it could not be built")
             short_id, _ = upload_video(youtube, short_path, metadata["short"], is_short=True)
             result["short_url"] = f"https://youtu.be/{short_id}"
         except Exception as exc:

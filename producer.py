@@ -166,6 +166,17 @@ def search_pexels(queries, min_duration, orientation="landscape"):
 
 # --- Music download (direct CDN URLs -- same mechanism as RoarRhythm) ---------
 
+def make_music(dest):
+    """Last resort when no track can be downloaded: a soft pad made by FFmpeg."""
+    tone = "+".join(f"0.09*sin(2*PI*{f}*t)*(0.6+0.4*sin(2*PI*t/{p}))"
+                    for f, p in ((110, 17), (164.81, 23), (220, 13), (277.18, 19), (329.63, 29)))
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+         f"aevalsrc='{tone}|{tone}':s=44100:d=180", "-af",
+         "lowpass=f=900,aecho=0.8:0.7:900|1400:0.35|0.25,afade=t=in:d=4,afade=t=out:st=176:d=4,volume=1.6",
+         "-b:a", "192k", str(dest)], check=True, timeout=180)
+
+
 def download_music(url, dest):
     """Download music track from a direct Pixabay CDN URL. No API needed."""
     try:
@@ -198,31 +209,26 @@ def check_clip(path):
     """Refuse clips with black bars built into the picture, and HDR ones (they look grey)."""
     trc = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-         "stream=width,height,color_transfer", "-of", "default=nw=1", str(path)],
+         "stream=color_transfer", "-of", "default=nw=1", str(path)],
         capture_output=True, text=True, timeout=60).stdout
     info = dict(x.split("=", 1) for x in trc.split() if "=" in x)
     if info.get("color_transfer") in ("smpte2084", "arib-std-b67"):
         raise RuntimeError("HDR clip")
+    # Squeezed to 640x360 so that rotated clips need no special care
     out = subprocess.run(
         ["ffmpeg", "-nostdin", "-hide_banner", "-t", "6", "-i", str(path),
-         "-vf", "fps=2,cropdetect=limit=22:round=2:reset=0", "-an", "-f", "null", "-"],
+         "-vf", "fps=2,scale=640:360,cropdetect=limit=22:round=2:reset=0", "-an", "-f", "null", "-"],
         capture_output=True, text=True, errors="replace", timeout=120).stderr
-    crops = re.findall(r"crop=(\d+):(\d+):", out)
-    if crops and info.get("width"):
-        w, h = map(int, crops[-1])
-        # Bars are at the sides or at top and bottom; a dark night sky is not a bar,
-        # so only a cut on one axis with the other one complete counts
-        rw, rh = w / int(info["width"]), h / int(info["height"])
-        if (rw < 0.93 and rh > 0.98) or (rh < 0.93 and rw > 0.98 and _symmetric(out)):
-            raise RuntimeError("black bars")
-
-
-def _symmetric(log):
-    """Bars at top and bottom have the same height; darkness rarely does."""
-    y1, y2, h = (re.findall(p, log) for p in (r"y1:(\d+)", r"y2:(\d+)", r"\d+x(\d+)[ ,]"))
-    if not (y1 and y2 and h):
-        return False
-    return abs(int(y1[-1]) - (int(h[0]) - 1 - int(y2[-1]))) <= 6
+    found = re.findall(r"x1:(-?\d+) x2:(-?\d+) y1:(-?\d+) y2:(-?\d+)", out)
+    if not found:
+        return
+    x1, x2, y1, y2 = map(int, found[-1])
+    left, right, top, bottom = x1, 639 - x2, y1, 359 - y2
+    # Real bars are equal on both sides while the other axis is complete;
+    # a dark sky, ground or night scene is not
+    if (min(left, right) > 20 and abs(left - right) <= 8 and top + bottom < 8) or \
+            (min(top, bottom) > 12 and abs(top - bottom) <= 6 and left + right < 8):
+        raise RuntimeError("black bars")
 
 
 def encode_scene(src, dest, seconds, portrait=False):
@@ -312,13 +318,7 @@ def produce(topic, idx, used, music_used):
     top = sorted(wide[:MAX_SCENES * 2], key=lambda c: -min(c["duration"], SCENE_SECONDS))
     main = build_scenes(top + wide[MAX_SCENES * 2:], MAX_SCENES, SCENE_SECONDS, "main")
     if len(main) < MIN_SCENES:
-        raise RuntimeError(f"Only {len(main)} clips could be downloaded")
-    taken = {relevance.key(c) for _, c in main}
-    others = [c for c in tall + wide if relevance.key(c) not in taken]
-    short = build_scenes(others, 4, 14, "short", portrait=True)
-    if not short:                                  # nothing else: reframe a main scene
-        short = build_scenes([main[-1][1]], 1, 40, "short", portrait=True)
-
+        raise NoFootage(f"only {len(main)} usable clips")
     # Least recently used track first; the topic's own track wins a tie
     tracks = dict.fromkeys([topic.get("music_url")] + MUSIC_FALLBACK_URLS
                            + [t.get("music_url") for t in TOPICS])
@@ -326,17 +326,28 @@ def produce(topic, idx, used, music_used):
     music = os.path.join(WORK_DIR, "music.mp3")
     music_url = next((u for u in tracks if download_music(u, music)), None)
     if not music_url:
-        raise RuntimeError("No music track could be downloaded")
+        make_music(music)
 
     main_path  = os.path.join(WORK_DIR, "FINAL_main.mp4")
     short_path = os.path.join(WORK_DIR, "FINAL_short.mp4")
     logger.info(f"Joining {len(main)} scenes into {LOOP_DURATION // 60} minutes ...")
     join(main, music, main_path, LOOP_DURATION)
-    short_len = min(SHORT_DURATION, sum(get_duration(p) for p, _ in short) - 0.2)
-    offset = 30 if get_duration(music) > 100 else 0
-    join(short, music, short_path, short_len, offset)
     check_video(main_path, LOOP_DURATION - 30, LOOP_DURATION + 30)
-    check_video(short_path, 8, 60.5)
+
+    # The main video is ready: a problem with the Short must not throw it away
+    short = []
+    try:
+        taken = {relevance.key(c) for _, c in main}
+        others = [c for c in tall + wide if relevance.key(c) not in taken]
+        short = build_scenes(others, 4, 14, "short", portrait=True)
+        if not short:                                  # nothing else: reframe a main scene
+            short = build_scenes([main[-1][1]], 1, 40, "short", portrait=True)
+        short_len = min(SHORT_DURATION, sum(get_duration(p) for p, _ in short) - 0.2)
+        join(short, music, short_path, short_len, 30 if get_duration(music) > 100 else 0)
+        check_video(short_path, 6, 60.5)
+    except Exception as e:
+        logger.warning(f"No Short today: {e}")
+        short, short_path = [], None
 
     common = {"tags": topic["tags"], "category_id": topic["category_id"], "privacy": "public"}
     metadata = {
