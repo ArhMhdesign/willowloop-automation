@@ -1,6 +1,6 @@
 # WillowLoop – Nature ambient loop topics
 # Each topic produces one 30-min loop video + one 59s Short per day
-# Topic is selected by: day_of_year % len(TOPICS)
+# Topic is selected from the shuffled pool in state.json (see state.py)
 
 TOPICS = [
     {
@@ -419,16 +419,6 @@ TOPICS = [
         ],
         "category_id": "22",
     },
-]
-
-MUSIC_FALLBACK_URLS = [
-    "https://cdn.pixabay.com/audio/2024/08/19/audio_53fd9f6bc0.mp3",   # tested, working
-    "https://cdn.pixabay.com/audio/2022/10/30/audio_0c1e3cb9fb.mp3",   # tested, working
-    "https://cdn.pixabay.com/audio/2022/08/02/audio_884fe92c21.mp3",   # tested, working
-    "https://cdn.pixabay.com/audio/2026/06/10/audio_46281ca3ee.mp3",
-    "https://cdn.pixabay.com/audio/2026/07/08/audio_9bdff140b9.mp3",
-    "https://cdn.pixabay.com/audio/2026/06/27/audio_7aff4b16ad.mp3",
-    "https://cdn.pixabay.com/audio/2025/03/10/audio_5e8a58ec04.mp3",
     {
         "id": 16,
         "name": "Spring Meadow",
@@ -1773,5 +1763,14 @@ MUSIC_FALLBACK_URLS = [
         "tags": ["lakeside", "eveninglakeside", "nature sounds", "ambient", "relaxing sounds", "sleep sounds", "study music", "white noise", "ASMR", "WillowLoop"],
         "category_id": "22",
     },
+]
 
+MUSIC_FALLBACK_URLS = [
+    "https://cdn.pixabay.com/audio/2024/08/19/audio_53fd9f6bc0.mp3",   # tested, working
+    "https://cdn.pixabay.com/audio/2022/10/30/audio_0c1e3cb9fb.mp3",   # tested, working
+    "https://cdn.pixabay.com/audio/2022/08/02/audio_884fe92c21.mp3",   # tested, working
+    "https://cdn.pixabay.com/audio/2026/06/10/audio_46281ca3ee.mp3",
+    "https://cdn.pixabay.com/audio/2026/07/08/audio_9bdff140b9.mp3",
+    "https://cdn.pixabay.com/audio/2026/06/27/audio_7aff4b16ad.mp3",
+    "https://cdn.pixabay.com/audio/2025/03/10/audio_5e8a58ec04.mp3",
 ]

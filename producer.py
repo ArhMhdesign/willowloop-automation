@@ -6,8 +6,11 @@ adds beautiful ambient background music from Pixabay (music only -- no natural a
 and cuts a 59-second Short (also with music only).
 """
 import os
+import itertools
 import json
 import math
+import shutil
+import time
 import logging
 import subprocess
 import requests
@@ -18,6 +21,7 @@ logger = logging.getLogger(__name__)
 PIXABAY_KEY = os.environ.get("PIXABAY_KEY", "")
 PEXELS_KEY  = os.environ.get("PEXELS_KEY", "")
 WORK_DIR    = "/tmp/willowloop"
+HEADERS     = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
 LOOP_DURATION    = 1800   # 30 minutes
 MIN_CLIP_SECONDS = 120    # require clips >= 2 min so loops are not boring
@@ -31,30 +35,73 @@ def ensure_dir(path):
 
 def get_duration(path):
     cmd = ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", path]
-    result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=120)
     return float(json.loads(result.stdout)["format"]["duration"])
+
+def fetch(url, dest, headers=None, attempts=3, max_seconds=300):
+    """Download url to dest. Waits and retries when the CDN rate-limits (429) or fails."""
+    for attempt in range(1, attempts + 1):
+        wait = 15 * attempt
+        try:
+            deadline = time.monotonic() + max_seconds
+            with requests.get(url, headers=headers or HEADERS, stream=True, timeout=60) as r:
+                if r.status_code == 429 or r.status_code >= 500:
+                    after = r.headers.get("Retry-After", "")
+                    if after.isdigit():
+                        wait = min(int(after), 90)
+                r.raise_for_status()
+                with open(dest, "wb") as f:
+                    for chunk in r.iter_content(1024 * 1024):
+                        f.write(chunk)
+                        if time.monotonic() > deadline:
+                            raise TimeoutError(f"download exceeded {max_seconds}s")
+            return
+        except requests.HTTPError as e:
+            code = e.response.status_code
+            if attempt == attempts or (code != 429 and code < 500):
+                raise
+        except (requests.RequestException, TimeoutError):
+            if attempt == attempts:
+                raise
+        time.sleep(wait)
+
 
 def download_file(url, dest, label="file"):
     logger.info(f"Downloading {label} ...")
-    headers = {}
-    if "pexels.com" in url and PEXELS_KEY:
-        headers["Authorization"] = PEXELS_KEY
     try:
-        with requests.get(url, headers=headers, stream=True, timeout=180) as r:
-            r.raise_for_status()
-            size = 0
-            with open(dest, "wb") as f:
-                for chunk in r.iter_content(chunk_size=2 * 1024 * 1024):
-                    if chunk:
-                        f.write(chunk)
-                        size += len(chunk)
-            logger.info(f"  -> {size / 1024 / 1024:.1f} MB saved to {dest}")
-            return True
+        fetch(url, dest)
+        logger.info(f"  -> {os.path.getsize(dest) / 1024 / 1024:.1f} MB saved to {dest}")
+        return True
     except Exception as e:
         logger.warning(f"Download failed ({label}): {e}")
         if os.path.exists(dest):
             os.remove(dest)
         return False
+
+
+def candidate_clips(queries):
+    """Pixabay and Pexels clips interleaved, long ones first, so that one site
+    being down or rate-limited never leaves the day without a video."""
+    out = []
+    for min_dur in (MIN_CLIP_SECONDS, 30):
+        a = search_pixabay_video(queries, min_duration=min_dur)[:4]
+        b = search_pexels_video(queries, min_duration=min_dur)[:4]
+        for pair in itertools.zip_longest(a, b):
+            for c in pair:
+                if c and all((c["source"], c["id"]) != (o["source"], o["id"]) for o in out):
+                    out.append(c)
+    return out
+
+
+def check_video(path, min_seconds, max_seconds):
+    """Refuse to upload a broken file."""
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", path],
+        capture_output=True, text=True, timeout=120).stdout
+    dur = get_duration(path)
+    if "video" not in out or "audio" not in out or not min_seconds <= dur <= max_seconds:
+        raise RuntimeError(f"Bad output {os.path.basename(path)}: {dur:.0f}s, streams {out.split()}")
+
 # --- Video search --------------------------------------------------------------
 
 def search_pixabay_video(queries, min_duration=MIN_CLIP_SECONDS, min_width=1280):
@@ -118,10 +165,11 @@ def search_pexels_video(queries, min_duration=MIN_CLIP_SECONDS, orientation="lan
                 if dur < min_duration:
                     continue
                 files = sorted(vid.get("video_files", []),
-                               key=lambda f: f.get("width", 0), reverse=True)
+                               key=lambda f: f.get("width") or 0)
                 if not files:
                     continue
-                f = files[0]
+                # Output is 720p: 4K/8K sources only make the run slower
+                f = next((x for x in files if (x.get("width") or 0) >= 1280), files[-1])
                 results.append({"id": vid["id"], "url": f["link"], "duration": dur,
                                  "width": f.get("width", 0), "source": "pexels"})
                 seen.add(vid["id"])
@@ -136,13 +184,7 @@ def download_music(url, dest):
     """Download music track from a direct Pixabay CDN URL. No API needed."""
     try:
         logger.info(f"Downloading music: ...{url[-35:]} ...")
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-        with requests.get(url, stream=True, timeout=120, headers=headers) as r:
-            r.raise_for_status()
-            with open(dest, "wb") as f:
-                for chunk in r.iter_content(chunk_size=65536):
-                    if chunk:
-                        f.write(chunk)
+        fetch(url, dest, max_seconds=120)
         dur = get_duration(dest)
         if dur < 10:
             logger.warning(f"Music too short ({dur:.0f}s) -- skipping.")
@@ -155,8 +197,13 @@ def download_music(url, dest):
 
 # --- FFmpeg helpers ------------------------------------------------------------
 
-def _run_ffmpeg(cmd):
-    result = subprocess.run(cmd, capture_output=True, text=True)
+def _run_ffmpeg(cmd, timeout=1800):
+    """Run FFmpeg with a hard time limit, so a bad clip cannot hang the day."""
+    try:
+        result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"FFmpeg exceeded {timeout}s")
     if result.returncode != 0:
         raise RuntimeError(f"FFmpeg failed:\n{result.stderr[-800:]}")
     return result
@@ -170,7 +217,7 @@ def normalize_clip(src, dest):
         "-c:a", "aac", "-b:a", "128k",
         "-movflags", "+faststart",
         dest,
-    ])
+    ], timeout=900)
     logger.info(f"Normalized clip: {dest}")
 
 def create_loop_video(clip_path, output_path, duration=LOOP_DURATION):
@@ -277,39 +324,33 @@ def produce(topic):
     replace audio with ambient music only (no natural sounds), cut a 59s Short.
     Returns (main_video_path, short_path, metadata_dict).
     """
+    shutil.rmtree(WORK_DIR, ignore_errors=True)   # leftovers of a failed topic
     ensure_dir(WORK_DIR)
     slug  = topic["slug"]
     today = datetime.now(timezone.utc).strftime("%Y%m%d")
 
-    # 1. Find video clips (prefer long clips >= 2 min, fallback to >= 30s)
-    logger.info(f"[{topic['name']}] Searching Pixabay for video ...")
-    clips = search_pixabay_video(topic["video_queries"])
-    if not clips:
-        logger.info("No long clips found; retrying with min 30s ...")
-        clips = search_pixabay_video(topic["video_queries"], min_duration=30)
-    if not clips:
-        logger.info("Pixabay empty -> trying Pexels ...")
-        clips = search_pexels_video(topic["video_queries"])
-    if not clips:
-        clips = search_pexels_video(topic["video_queries"], min_duration=30)
+    # 1. Find clips on both sites and use the first one that downloads and encodes
+    logger.info(f"[{topic['name']}] Searching Pixabay and Pexels ...")
+    clips = candidate_clips(topic["video_queries"])
     if not clips:
         raise RuntimeError(f"No video clips found for topic: {topic['name']}")
 
-    # 2. Download best clip (try up to 3)
-    raw_clip = os.path.join(WORK_DIR, f"{slug}_raw_{today}.mp4")
-    downloaded = False
-    for clip_info in clips[:3]:
-        logger.info(f"Trying clip {clip_info['id']} ({clip_info['duration']}s, {clip_info['source']}) ...")
-        if download_file(clip_info["url"], raw_clip, f"{topic['name']} clip"):
-            downloaded = True
-            break
-    if not downloaded:
-        raise RuntimeError("Could not download any video clip.")
-
-    # 3. Normalize clip
+    raw_clip  = os.path.join(WORK_DIR, f"{slug}_raw_{today}.mp4")
     norm_clip = os.path.join(WORK_DIR, f"{slug}_norm_{today}.mp4")
-    normalize_clip(raw_clip, norm_clip)
-    os.remove(raw_clip)
+    for clip_info in clips[:8]:
+        logger.info(f"Trying clip {clip_info['id']} ({clip_info['duration']}s, {clip_info['source']}) ...")
+        if not download_file(clip_info["url"], raw_clip, f"{topic['name']} clip"):
+            continue
+        try:
+            normalize_clip(raw_clip, norm_clip)
+            break
+        except Exception as e:
+            logger.warning(f"Clip {clip_info['id']} could not be encoded: {e}")
+        finally:
+            if os.path.exists(raw_clip):
+                os.remove(raw_clip)
+    else:
+        raise RuntimeError("Could not download any video clip.")
 
     # 4. Create 30-min loop
     loop_path = os.path.join(WORK_DIR, f"{slug}_loop_{today}.mp4")
@@ -356,6 +397,8 @@ def produce(topic):
     # 6. Create Short from final video (includes music)
     short_path = os.path.join(WORK_DIR, f"{slug}_short_{today}.mp4")
     create_short(main_path, short_path, duration=SHORT_DURATION)
+    check_video(main_path, LOOP_DURATION - 30, LOOP_DURATION + 30)
+    check_video(short_path, 15, 60.5)
 
     # 7. Build metadata
     metadata = {

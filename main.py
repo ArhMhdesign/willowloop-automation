@@ -3,11 +3,13 @@
 WillowLoop main.py
 Daily orchestrator: pick topic -> produce -> upload -> report.
 """
-import sys
 import logging
+import os
+import sys
 import traceback
 from datetime import datetime, timezone
 
+import state
 from topics import TOPICS
 from producer import produce
 from uploader import get_youtube_service, upload_video, get_channel_stats
@@ -20,77 +22,82 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+MAX_TOPICS_PER_RUN = 3
 
-def pick_topic():
-    """Pick next unused topic from shuffled pool. Never repeats until all topics are used."""
-    import json as _json, os as _os, random as _random
-    from topics import TOPICS
-    state_path = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "state.json")
-    try:
-        with open(state_path) as _f:
-            _state = _json.load(_f)
-        _pool = [i for i in _state.get("pool", []) if i < len(TOPICS)]
-    except FileNotFoundError:
-        _pool = []
-    if not _pool:
-        _pool = list(range(len(TOPICS)))
-        _random.shuffle(_pool)
-    _idx = _pool.pop(0)
-    topic = TOPICS[_idx]
-    with open(state_path, "w") as _f:
-        _json.dump({"pool": _pool}, _f)
-    return topic
+
+def produce_next(notes):
+    """Produce the next topic; if it cannot be produced, move on to another."""
+    last_error = None
+    for _ in range(MAX_TOPICS_PER_RUN):
+        idx = state.pick(len(TOPICS))
+        topic = TOPICS[idx]
+        logger.info(f"Today's topic: {topic['emoji']} {topic['name']}")
+        try:
+            return (idx, topic) + tuple(produce(topic))
+        except Exception as exc:
+            logger.error(f"Topic '{topic['name']}' failed: {exc}")
+            logger.error(traceback.format_exc())
+            state.mark_failed(idx)
+            notes.append(f"Skipped topic {topic['name']}: {exc}")
+            last_error = exc
+    raise RuntimeError(f"{MAX_TOPICS_PER_RUN} topics failed in a row. Last: {last_error}")
+
 
 def main():
     start = datetime.now(timezone.utc)
     logger.info("=" * 60)
-    logger.info("\U0001f33f WillowLoop â Daily Run Starting")
+    logger.info("WillowLoop - Daily Run Starting")
     logger.info(f"   {start.strftime('%Y-%m-%d %H:%M UTC')}")
     logger.info("=" * 60)
 
+    # The second daily slot is only a safety net for a failed first one.
+    if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and state.published_recently():
+        logger.info("Already published in the last 12 hours - nothing to do.")
+        return 0
+
     result = {
-        "success":   False,
-        "topic":     None,
-        "main_url":  None,
-        "short_url": None,
-        "error":     None,
+        "success": False, "topic": None, "main_url": None,
+        "short_url": None, "error": None, "notes": [],
     }
     channel_stats = None
 
     try:
-        topic = pick_topic()
-        result["topic"] = topic["name"]
-        logger.info(f"Today's topic: {topic['emoji']} {topic['name']}")
-
-        # Produce videos
-        main_path, short_path, metadata = produce(topic)
-
-        # Upload
+        # Check the YouTube login first: no point rendering if it is revoked.
         youtube = get_youtube_service()
 
+        idx, topic, main_path, short_path, metadata = produce_next(result["notes"])
+        result["topic"] = topic["name"]
+
         logger.info("Uploading main video ...")
-        main_id, channel_id = upload_video(youtube, main_path, metadata["main"], is_short=False)
+        try:
+            main_id, channel_id = upload_video(youtube, main_path, metadata["main"], is_short=False)
+        except Exception:
+            state.release()
+            raise
+        state.mark_done(idx)
         result["main_url"] = f"https://youtu.be/{main_id}"
-
-        logger.info("Uploading Short ...")
-        short_id, _ = upload_video(youtube, short_path, metadata["short"], is_short=True)
-        result["short_url"] = f"https://youtu.be/{short_id}"
-
         result["success"] = True
 
-        # Fetch channel stats for the report
+        # The main video is public; a Short problem must not cause a re-upload.
+        logger.info("Uploading Short ...")
+        try:
+            short_id, _ = upload_video(youtube, short_path, metadata["short"], is_short=True)
+            result["short_url"] = f"https://youtu.be/{short_id}"
+        except Exception as exc:
+            logger.error(f"Short upload failed: {exc}")
+            result["notes"].append(f"Short was not uploaded: {exc}")
+
         logger.info("Fetching channel stats ...")
         channel_stats = get_channel_stats(youtube, video_id=main_id, channel_id=channel_id)
-
-        logger.info("â All done!")
+        logger.info("All done!")
 
     except Exception as exc:
-        result["error"] = str(exc)
+        if not result["success"]:
+            result["error"] = str(exc)
         logger.error(f"Fatal error: {exc}")
         logger.error(traceback.format_exc())
 
-    # Send Telegram report
-    elapsed_min = (datetime.now(timezone.utc) - start).seconds // 60
+    elapsed_min = int((datetime.now(timezone.utc) - start).total_seconds() // 60)
     try:
         send_telegram_report(result, elapsed_min, channel_stats)
     except Exception as e:
