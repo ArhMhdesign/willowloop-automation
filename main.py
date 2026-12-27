@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 
 import state
 from topics import TOPICS
-from producer import produce
+import preview
+from producer import NoFootage, produce
 from uploader import get_youtube_service, upload_video, get_channel_stats
 from notifier import send_telegram_report
 
@@ -22,25 +23,35 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-MAX_TOPICS_PER_RUN = 3
+MAX_FAILURES = 3        # broken downloads, FFmpeg errors ...
+MAX_NO_FOOTAGE = 15     # topics skipped because stock sites have too little of them
 
 
 def produce_next(notes):
     """Produce the next topic; if it cannot be produced, move on to another."""
-    last_error = None
-    for _ in range(MAX_TOPICS_PER_RUN):
+    data = state.load()
+    used, music = data.get("used", {}), data.get("music", {})
+    failures, skipped = 0, []
+    while failures < MAX_FAILURES and len(skipped) < MAX_NO_FOOTAGE:
         idx = state.pick(len(TOPICS))
         topic = TOPICS[idx]
-        logger.info(f"Today's topic: {topic['emoji']} {topic['name']}")
+        logger.info(f"Today's topic: {topic['name']}")
         try:
-            return (idx, topic) + tuple(produce(topic))
+            return (idx, topic) + tuple(produce(topic, idx, used, music))
+        except NoFootage as exc:
+            logger.info(f"  skipped, {exc}")
+            state.drop(idx)
+            skipped.append(topic["name"])
         except Exception as exc:
-            logger.error(f"Topic '{topic['name']}' failed: {exc}")
-            logger.error(traceback.format_exc())
+            logger.info(f"Topic '{topic['name']}' failed: {exc}\n{traceback.format_exc()}")
             state.mark_failed(idx)
-            notes.append(f"Skipped topic {topic['name']}: {exc}")
-            last_error = exc
-    raise RuntimeError(f"{MAX_TOPICS_PER_RUN} topics failed in a row. Last: {last_error}")
+            notes.append(f"Topic {topic['name']} failed: {exc}")
+            failures += 1
+        finally:
+            if skipped:
+                notes[:] = [n for n in notes if not n.startswith("No footage")]
+                notes.append("No footage that fits: " + ", ".join(skipped))
+    raise RuntimeError(f"No topic could be produced ({failures} failed, {len(skipped)} without footage)")
 
 
 def main():
@@ -65,7 +76,10 @@ def main():
         # Check the YouTube login first: no point rendering if it is revoked.
         youtube = get_youtube_service()
 
-        idx, topic, main_path, short_path, metadata = produce_next(result["notes"])
+        idx, topic, main_path, short_path, metadata, clips, music = produce_next(result["notes"])
+        if os.environ.get("MODE") == "preview":
+            preview.make([main_path, short_path], clips)
+            return 0
         result["topic"] = topic["name"]
 
         logger.info("Uploading main video ...")
@@ -74,7 +88,7 @@ def main():
         except Exception:
             state.release()
             raise
-        state.mark_done(idx)
+        state.mark_done(idx, clips, music)
         result["main_url"] = f"https://youtu.be/{main_id}"
         result["success"] = True
 
