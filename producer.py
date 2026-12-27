@@ -95,6 +95,17 @@ def check_video(path, min_seconds, max_seconds):
 SEARCH_ERRORS = []     # filled when a stock site does not answer
 
 
+def api_get(url, **kw):
+    """Search request; waits when the site asks for a pause (429)."""
+    for wait in (20, 45, 0):
+        r = requests.get(url, timeout=30, **kw)
+        if r.status_code != 429 or not wait:
+            break
+        time.sleep(wait)
+    r.raise_for_status()
+    return r
+
+
 class NoFootage(RuntimeError):
     """Too few clips that really show the topic and were not used recently."""
 
@@ -110,10 +121,9 @@ def search_pixabay(queries, min_duration):
     clips = []
     for q in queries:
         try:
-            r = requests.get("https://pixabay.com/api/videos/", timeout=30, params={
+            r = api_get("https://pixabay.com/api/videos/", params={
                 "key": PIXABAY_KEY, "q": q, "per_page": 100, "safesearch": "true",
                 "video_type": "film", "min_width": 1280})
-            r.raise_for_status()
             for hit in r.json().get("hits", []):
                 files = [f for f in hit.get("videos", {}).values()
                          if f.get("url") and (f.get("width") or 0) >= 1280
@@ -229,7 +239,9 @@ def join(scenes, music, output, seconds, music_start=0):
                 f.write(f"file '{os.path.abspath(p)}'\n")
     _run_ffmpeg([
         "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", listing,
-        "-stream_loop", "-1", "-ss", str(music_start), "-i", music,
+        # finite loop: endless input has made FFmpeg hang on GitHub
+        "-stream_loop", str(int((seconds + music_start) // get_duration(music)) + 1),
+        "-ss", str(music_start), "-i", music,
         "-map", "0:v", "-map", "1:a", "-t", f"{seconds:.3f}",
         "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
         "-af", f"afade=t=in:d=2,afade=t=out:st={seconds - 3:.3f}:d=3",
@@ -287,7 +299,7 @@ def produce(topic, idx, used, music_used):
     short_path = os.path.join(WORK_DIR, "FINAL_short.mp4")
     logger.info(f"Joining {len(main)} scenes into {LOOP_DURATION // 60} minutes ...")
     join(main, music, main_path, LOOP_DURATION)
-    short_len = min(SHORT_DURATION, sum(get_duration(p) for p, _ in short))
+    short_len = min(SHORT_DURATION, sum(get_duration(p) for p, _ in short) - 0.2)
     offset = 30 if get_duration(music) > 100 else 0
     join(short, music, short_path, short_len, offset)
     check_video(main_path, LOOP_DURATION - 30, LOOP_DURATION + 30)
