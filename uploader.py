@@ -4,6 +4,7 @@ Authenticates with YouTube via OAuth2 refresh token and uploads videos.
 """
 import os
 import time
+import httplib2
 import logging
 from pathlib import Path
 
@@ -17,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 MAX_RETRIES = 5
 RETRIABLE_STATUS_CODES = {500, 502, 503, 504}
+# A dropped connection resumes the same upload session, so no duplicate video.
+NETWORK_ERRORS = (OSError, httplib2.HttpLib2Error)
 
 
 def get_youtube_service():
@@ -157,6 +160,12 @@ def upload_video(youtube, file_path, meta, is_short=False):
                 time.sleep(wait)
             else:
                 raise
+        except NETWORK_ERRORS as e:
+            retries += 1
+            if retries > MAX_RETRIES:
+                raise RuntimeError(f"Upload failed after {MAX_RETRIES} retries: {e}")
+            logger.warning(f"Network error during upload ({e}); resuming ...")
+            time.sleep(2 ** retries)
 
     video_id = response["id"]
     channel_id = response.get("snippet", {}).get("channelId")

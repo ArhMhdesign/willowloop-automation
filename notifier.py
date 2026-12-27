@@ -2,6 +2,7 @@
 WillowLoop notifier.py
 Sends a daily run report to Telegram.
 """
+import html
 import os
 import logging
 import requests
@@ -32,7 +33,7 @@ def send_telegram_report(result: dict, duration_min: int, channel_stats: dict = 
             f"🎯 Topic: {result['topic']}",
             "",
             f"📹 Main Video: {result.get('main_url', 'N/A')}",
-            f"▶️ Short: {result.get('short_url', 'N/A')}",
+            f"▶️ Short: {result.get('short_url') or 'not uploaded'}",
         ]
         if channel_stats:
             lines += [
@@ -49,8 +50,12 @@ def send_telegram_report(result: dict, duration_min: int, channel_stats: dict = 
             "",
             f"🎯 Topic: {result.get('topic', 'unknown')}",
             f"⏱ Duration: {duration_min} min",
-            f"🐛 Error: <code>{result.get('error', 'unknown')[:300]}</code>",
+            f"🐛 Error: <code>{html.escape(str(result.get('error') or 'unknown')[:300])}</code>",
         ]
+
+    # Escaped: a raw '<' in an error makes Telegram reject the whole message.
+    for note in result.get("notes") or []:
+        lines.append(f"⚠️ {html.escape(str(note)[:200])}")
 
     text = "\n".join(lines)
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
@@ -64,5 +69,6 @@ def send_telegram_report(result: dict, duration_min: int, channel_stats: dict = 
             logger.warning(f"Telegram API error {resp.status_code}: {resp.text[:300]}")
         else:
             logger.info("Telegram report sent.")
+            open("/tmp/telegram_reported", "w").close()   # see daily.yml
     except Exception as e:
         logger.warning(f"Telegram send failed: {e}")
