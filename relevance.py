@@ -17,7 +17,13 @@ person people man men woman women girl boy child children kid
 tourist hiker model selfie wedding dancer yoga meditation phone laptop office
 animation animated cartoon 3d cgi render illustration drawing painting logo intro
 greenscreen chroma overlay template toy plush costume statue sculpture
-city cityscape traffic car truck highway building skyscraper
+city cityscape traffic car truck highway building skyscraper urban street village market
+castle tower church chapel cathedral temple monastery ruin monument stonehenge aqueduct wall
+bridge dam spillway train railway bus boat ship kayak pier tent antenna airplane astronaut
+mars planet space galaxy satellite christmas halloween food dessert hand foot barefoot tourism
+farm farmland agriculture plantation livestock cow cattle sheep goat dog cat horse camel
+lion macaque monkey orangutan elephant panda meerkat koi mushroom spider cobweb scuba diver
+stingray swimmer swimming snorkeling plastic pollution trash
 """.split())
 IRREGULAR = {"wolves": "wolf", "leaves": "leaf", "men": "man", "women": "woman",
              "children": "child", "geese": "goose", "calves": "calf"}
@@ -40,13 +46,13 @@ _REJECT = {w for r in REJECT for w in words(r)}
 
 
 def score(text, must, reject=()):
-    """0 = off topic. Higher = the subject is named earlier in the description.
+    """0 = off topic, or the subject is only a late side remark; 3 = named first.
 
     must: "snow leopard | irbis" means (snow AND leopard) OR irbis.
     """
     ws = words(text)
     have = set(ws)
-    banned = _REJECT | {w for r in reject for w in words(r)}
+    banned = (_REJECT | {w for r in reject for w in words(r)}) - set(words(must))
     if have & banned:
         return 0
     best = 0
@@ -54,7 +60,7 @@ def score(text, must, reject=()):
         need = words(option)
         if need and set(need) <= have:
             first = max(ws.index(w) for w in need)
-            best = max(best, 3 if first < 6 else 2 if first < 14 else 1)
+            best = max(best, 3 if first < 6 else 2 if first < 14 else 0)
     return best
 
 

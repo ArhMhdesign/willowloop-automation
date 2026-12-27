@@ -24,7 +24,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 MAX_FAILURES = 3        # broken downloads, FFmpeg errors ...
-MAX_NO_FOOTAGE = 15     # topics skipped because stock sites have too little of them
+MAX_NO_FOOTAGE = 20     # topics skipped because stock sites have too little of them
 
 
 def produce_next(notes):

@@ -11,7 +11,9 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import main
 import producer
+import relevance
 import state
+import subjects
 import topics
 
 
@@ -104,6 +106,45 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(get.call_count, 1)
 
 
+class RelevanceTests(unittest.TestCase):
+    def test_every_topic_has_a_rule(self):
+        self.assertEqual(set(subjects.MUST), set(range(len(topics.TOPICS))))
+
+    def test_whole_subject_is_required(self):
+        self.assertEqual(relevance.score("leopard, tree, africa", "snow leopard"), 0)
+        self.assertEqual(relevance.score("snow leopards, mountain", "snow leopard"), 3)
+        self.assertEqual(relevance.score("lake, man, sunrise", "lake sunrise"), 0)
+        self.assertEqual(relevance.pexels_text("https://www.pexels.com/video/a-tiger-in-snow-123/"),
+                         "a tiger in snow")
+
+    def test_used_clips_stay_out(self):
+        clip = lambda i: {"id": i, "source": "pixabay", "text": "tiger", "author": i}
+        today = state.datetime.now(state.timezone.utc).date().isoformat()
+        got = relevance.select([clip(1), clip(2), clip(3)], "tiger",
+                               {"pixabay:1": today, "pixabay:2": "2020-01-01"})
+        self.assertEqual([c["id"] for c in got], [3, 2])
+
+    def test_clips_are_remembered_and_empty_topic_leaves_the_cycle(self):
+        with mock.patch.object(state, "STATE_PATH", os.path.join(tempfile.mkdtemp(), "s.json")):
+            state.save({"pool": [3, 4, 5]})
+            state.drop(state.pick(10))
+            state.mark_done(state.pick(10), ["pexels:9"], "track")
+            data = state.load()
+            self.assertEqual(data["pool"], [5])
+            self.assertIn("pexels:9", data["used"])
+            self.assertIn("track", data["music"])
+
+    def test_outage_is_not_mistaken_for_missing_footage(self):
+        def down(*a, **k):
+            producer.SEARCH_ERRORS.append("Pixabay")
+            return []
+        with mock.patch.object(producer, "search_pixabay", down), \
+                mock.patch.object(producer, "search_pexels", down):
+            with self.assertRaises(RuntimeError) as e:
+                producer.produce(topics.TOPICS[0], 0, {}, {})
+        self.assertNotIsInstance(e.exception, producer.NoFootage)
+
+
 class TopicTests(unittest.TestCase):
     def test_all_topics_are_loaded(self):
         # 84 topics once sat inside MUSIC_FALLBACK_URLS and were never used
@@ -122,24 +163,25 @@ class ProduceTests(unittest.TestCase):
             producer._run_ffmpeg(["sleep", "30"], timeout=1)
         self.assertLess(time.monotonic() - t, 5)
 
-    def test_pixabay_blocked_uses_pexels(self):
+    def test_blocked_clips_are_replaced_and_no_scene_repeats(self):
         def fetch(url, dest, **kw):
             if "pixabay-video" in url:
                 raise RuntimeError("429 Too Many Requests")
-            make_music(dest) if "audio" in url else make_clip(dest, "1280x720", 5)
-        clip = lambda s, i: {"id": i, "url": f"https://{s}-video/{i}", "duration": 60, "source": s}
-        with mock.patch.object(producer, "WORK_DIR", tempfile.mkdtemp()), \
-                mock.patch.object(producer, "LOOP_DURATION", 65), \
-                mock.patch.object(producer, "create_loop_video",
-                                  lambda a, b, d, f=producer.create_loop_video: f(a, b, 65)), \
-                mock.patch.object(producer, "fetch", fetch), \
-                mock.patch.object(producer, "search_pixabay_video",
-                                  lambda q, min_duration: [clip("pixabay", i) for i in range(4)]), \
-                mock.patch.object(producer, "search_pexels_video",
-                                  lambda q, min_duration: [clip("pexels", 9)]):
-            main_path, short_path, meta = producer.produce(topics.TOPICS[50])
+            make_music(dest) if "audio" in url else make_clip(dest, "640x360", 6)
+        clip = lambda s, i: {"id": i, "url": f"https://{s}-video/{i}", "duration": 20,
+                             "source": s, "text": "mangrove forest", "author": i}
+        idx = next(i for i, t in enumerate(topics.TOPICS) if t["name"] == "Mangrove Coast")
+        with mock.patch.multiple(
+                producer, WORK_DIR=tempfile.mkdtemp(), LOOP_DURATION=65, MAX_SCENES=4, fetch=fetch,
+                search_pixabay=lambda q, d: [clip("pixabay", i) for i in range(3)],
+                search_pexels=lambda q, d, o="landscape":
+                    [clip("pexels", i) for i in (range(9) if o == "landscape" else ())]):
+            main_path, short_path, meta, clips, music = producer.produce(topics.TOPICS[idx], idx, {}, {})
+            self.assertEqual(len(clips), len(set(clips)))
+            self.assertTrue(all(c.startswith("pexels:") for c in clips))
             self.assertAlmostEqual(producer.get_duration(main_path), 65, delta=1)
-            self.assertAlmostEqual(producer.get_duration(short_path), 59, delta=1)
+            self.assertGreater(producer.get_duration(short_path), 15)
+            self.assertTrue(music.startswith("https://"))
 
 
 class MainTests(StateTests):
@@ -156,7 +198,7 @@ class MainTests(StateTests):
 
     def test_bad_topic_is_replaced_same_day(self):
         state.save({"pool": [3, 4, 5]})
-        produce = mock.Mock(side_effect=[RuntimeError("no clip"), ("m", "s", self.META)])
+        produce = mock.Mock(side_effect=[RuntimeError("no clip"), ("m", "s", self.META, ["pexels:1"], "track")])
         code, rep = self.run_main(produce, mock.Mock(return_value=("id", "ch")))
         self.assertEqual((code, rep["topic"]), (0, topics.TOPICS[4]["name"]))
         self.assertEqual(state.load()["pool"], [5, 3])
@@ -164,13 +206,13 @@ class MainTests(StateTests):
     def test_short_failure_does_not_repeat_main(self):
         state.save({"pool": [3, 4]})
         upload = mock.Mock(side_effect=[("id", "ch"), RuntimeError("quota")])
-        code, rep = self.run_main(mock.Mock(return_value=("m", "s", self.META)), upload)
+        code, rep = self.run_main(mock.Mock(return_value=("m", "s", self.META, ["pexels:1"], "track")), upload)
         self.assertEqual(code, 0)
         self.assertEqual(state.load()["pool"], [4])
 
     def test_main_upload_failure_keeps_topic(self):
         state.save({"pool": [3, 4]})
-        code, rep = self.run_main(mock.Mock(return_value=("m", "s", self.META)),
+        code, rep = self.run_main(mock.Mock(return_value=("m", "s", self.META, ["pexels:1"], "track")),
                                   mock.Mock(side_effect=RuntimeError("quota")))
         self.assertEqual((code, state.load()["pool"]), (1, [3, 4]))
 

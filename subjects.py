@@ -26,7 +26,7 @@ MUST = {
     19: 'heavy rain | monsoon | rain tropical | downpour | rain drop | rainfall | rainy',  # Monsoon Rain
     20: 'mountain lake | alpine lake | lake alp | lake mountain',  # Mountain Lake
     21: 'redwood | sequoia | giant tree | tall tree forest | forest california',  # Redwood Forest
-    22: 'highland | moor | moorland | scotland | heather',  # Highland Moor
+    22: 'moor | moorland | highland scotland landscape | highland mountain | heather',  # Highland Moor
     23: 'mountain fog | mountain mist | mountain cloud | foggy mountain | misty mountain',  # Misty Mountains
     24: 'cliff sea | cliff ocean | cliff coast | cliff wave | cliff beach',  # Coastal Cliffs
     25: 'pine forest | pine tree | conifer | spruce forest | fir forest',  # Pine Forest Morning
@@ -38,13 +38,13 @@ MUST = {
     31: 'glacier | glacial',  # Glacier Stream
     32: 'storm palm | tropical storm | hurricane | palm wind | rain palm | tropical rain | storm sea | storm beach',  # Tropical Storm
     33: 'moss | mossy',  # Mossy Glen
-    34: 'prairie | grassland sunset | field sunset | grass sunset | steppe',  # Prairie Sunset
+    34: 'prairie | grassland sunset | field sunset | grass sunset',  # Prairie Sunset
     35: 'hot spring | geothermal | geyser | thermal spring',  # Hot Spring
     36: 'cave | cavern | stalactite',  # Deep Cave
     37: 'creek | clear stream | stream stone | stream rock | brook | clear river',  # Crystal Creek
     38: 'cabin snow | cabin winter | hut snow | house snow | cottage snow | lodge snow',  # Snowy Cabin
     39: 'mesa | desert rock | canyon desert | monument valley | desert landscape | butte',  # Windy Mesa
-    40: 'night forest | night jungle | dark forest | jungle night | dark jungle | rainforest',  # Rainforest Night
+    40: 'night forest | night jungle | dark forest | dark jungle | rainforest',  # Rainforest Night
     41: 'island beach | island sea | tropical shore | island shore | tropical beach | island coast | island ocean',  # Island Shore
     42: 'autumn rain | autumn storm | autumn wind | fall rain | rain leaf | storm tree | wind tree',  # Autumn Storm
     43: 'forest path | forest trail | wood path | forest road | path tree',  # Forest Path
@@ -53,12 +53,12 @@ MUST = {
     46: 'river sea | river mouth | estuary | delta | river ocean | river aerial',  # River Mouth
     47: 'night grass | cricket | night field | dusk field | evening field | night meadow | dusk meadow | evening meadow | night summer',  # Evening Crickets
     48: 'storm sea | storm ocean | rough sea | stormy sea | storm wave | stormy ocean | rough wave | big wave',  # Storm at Sea
-    49: 'desert night | desert star | night dune | star desert | milky way desert | milky way',  # Desert Night
+    49: 'desert night | desert star | night dune | milky way',  # Desert Night
     50: 'mangrove',  # Mangrove Coast
     51: 'sunbeam forest | sunlight forest | sun forest | sun tree | ray forest | sunlight tree | light forest',  # Sunlit Forest
     52: 'tundra | arctic | frozen landscape | snow landscape | snow plain | frozen snow',  # Frozen Tundra
-    53: 'fog sea | fog coast | fog beach | mist sea | foggy beach | foggy sea | fog ocean | mist coast | mist beach',  # Coastal Fog
-    54: 'old tree | ancient tree | ancient forest | old forest | big tree | oak forest | mossy forest | moss tree',  # Sacred Grove
+    53: 'fog sea coast | fog coast | fog beach | mist sea | foggy beach | foggy sea | fog ocean | mist coast | mist beach',  # Coastal Fog
+    54: 'ancient tree | ancient forest | old forest | mossy forest | moss tree',  # Sacred Grove
     55: 'mountain pass | mountain road | mountain cloud | mountain peak | mountain summit',  # Mountain Pass
     56: 'heather | moorland | moor | lavender field | purple flower field',  # Heather Moor
     57: 'jungle waterfall | tropical waterfall | rainforest waterfall | waterfall forest',  # Jungle Waterfall
@@ -88,10 +88,10 @@ MUST = {
     81: 'tropical sunrise | island sunrise | palm sunrise | beach sunrise | sea sunrise | ocean sunrise | tropical sunset',  # Tropical Sunrise
     82: 'snow mountain | snowy mountain | snow peak | snow alp | mountain winter',  # Snowy Mountain
     83: 'garden',  # Secret Garden
-    84: 'old tree | ancient tree | ancient forest | old forest | big tree | moss forest | mossy forest | moss tree',  # Ancient Forest
+    84: 'ancient tree | ancient forest | old forest | moss forest | mossy forest',  # Ancient Forest
     85: 'coral | reef | tropical fish | underwater fish',  # Reef Sounds
     86: 'waterfall | cascade',  # Cascading Waters
-    87: 'lightning | canyon | thunder | storm mountain',  # Thunder Canyon
+    87: 'lightning | thunder | thunderstorm | storm canyon | storm mountain',  # Thunder Canyon
     88: 'dew | grass drop | water drop grass | drop leaf | wet grass',  # Morning Dew Meadow
     89: 'fern',  # Fern Valley
     90: 'driftwood | beach wood | beach log',  # Driftwood Beach
