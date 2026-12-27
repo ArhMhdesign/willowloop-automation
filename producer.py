@@ -231,6 +231,17 @@ def check_clip(path):
         raise RuntimeError("black bars")
 
 
+def check_brightness(path):
+    """Refuse scenes that are practically black for a third of the time or more."""
+    out = subprocess.run(
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(path), "-vf",
+         "fps=1,scale=160:90,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-",
+         "-an", "-f", "null", "-"], capture_output=True, text=True, timeout=180).stdout
+    luma = [float(x) for x in re.findall(r"YAVG=([\d.]+)", out)]
+    if luma and sum(y < 21 for y in luma) >= len(luma) / 3:      # 16 is pure black
+        raise RuntimeError("too dark")
+
+
 def encode_scene(src, dest, seconds, portrait=False):
     """One scene: exact size and format, no sound, soft fade at both ends."""
     check_clip(src)
@@ -245,6 +256,7 @@ def encode_scene(src, dest, seconds, portrait=False):
     ], timeout=600)
     if get_duration(dest) < 3:
         raise RuntimeError("scene is empty")
+    check_brightness(dest)
 
 
 def build_scenes(clips, count, seconds, prefix, portrait=False):
